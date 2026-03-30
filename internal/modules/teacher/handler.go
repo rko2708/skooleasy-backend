@@ -1,25 +1,73 @@
 package teacher
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
+	"time"
+
+	"github.com/skooleasy/skooleasy-backend/internal/middleware"
+	"github.com/skooleasy/skooleasy-backend/internal/platform/database"
 )
 
-type Handler struct{}
+type Handler struct {
+	db *database.DB
+}
 
-func NewHandler() Handler {
-	return Handler{}
+func NewHandler(db *database.DB) Handler {
+	return Handler{db: db}
 }
 
 func (h Handler) Me(w http.ResponseWriter, r *http.Request) {
-	write(w, map[string]any{
-		"id":         "teacher-101",
-		"name":       "Ananya Mehta",
-		"role":       "Class Teacher",
-		"department": "Mathematics",
-		"school":     "SkoolEasy Public School",
-		"homeroom":   "Grade 7 - B",
-	})
+	conn, err := h.db.Conn()
+	if err != nil {
+		http.Error(w, `{"error":"database unavailable"}`, http.StatusServiceUnavailable)
+		return
+	}
+
+	identity, ok := middleware.IdentityFromContext(r.Context())
+	if !ok {
+		http.Error(w, `{"error":"missing teacher identity"}`, http.StatusUnauthorized)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+
+	var result struct {
+		ID         string `json:"id"`
+		Name       string `json:"name"`
+		Role       string `json:"role"`
+		Department string `json:"department"`
+		School     string `json:"school"`
+		Homeroom   string `json:"homeroom"`
+	}
+
+	err = conn.QueryRowContext(ctx, `
+		SELECT t.id, t.full_name, t.role, t.department, s.name, t.homeroom_label
+		FROM teachers t
+		JOIN schools s ON s.id = t.school_id
+		WHERE t.id = $1
+	`, identity.TeacherID).Scan(
+		&result.ID,
+		&result.Name,
+		&result.Role,
+		&result.Department,
+		&result.School,
+		&result.Homeroom,
+	)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			http.Error(w, `{"error":"teacher not found"}`, http.StatusNotFound)
+			return
+		}
+
+		http.Error(w, `{"error":"failed to load profile"}`, http.StatusInternalServerError)
+		return
+	}
+
+	write(w, result)
 }
 
 func (h Handler) DashboardStats(w http.ResponseWriter, r *http.Request) {
@@ -38,10 +86,57 @@ func (h Handler) TodayTimetable(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h Handler) Classes(w http.ResponseWriter, r *http.Request) {
-	write(w, []map[string]any{
-		{"id": "c1", "classLabel": "Grade 7-B", "role": "Class Teacher", "strength": 31, "attendance": "29 present", "pendingFlags": []string{"2 leave requests", "1 parent callback"}},
-		{"id": "c2", "classLabel": "Grade 8-A", "role": "Teacher", "strength": 34, "attendance": "Attendance pending", "pendingFlags": []string{"3 missing submissions"}},
-	})
+	conn, err := h.db.Conn()
+	if err != nil {
+		http.Error(w, `{"error":"database unavailable"}`, http.StatusServiceUnavailable)
+		return
+	}
+
+	identity, ok := middleware.IdentityFromContext(r.Context())
+	if !ok {
+		http.Error(w, `{"error":"missing teacher identity"}`, http.StatusUnauthorized)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+
+	rows, err := conn.QueryContext(ctx, `
+		SELECT DISTINCT c.id, c.label, c.strength,
+			CASE WHEN c.class_teacher_id = $1 THEN 'Class Teacher' ELSE 'Teacher' END AS role
+		FROM classes c
+		LEFT JOIN timetable_entries te ON te.class_id = c.id
+		WHERE c.class_teacher_id = $1 OR te.teacher_id = $1
+		ORDER BY c.label
+	`, identity.TeacherID)
+	if err != nil {
+		http.Error(w, `{"error":"failed to load classes"}`, http.StatusInternalServerError)
+		return
+	}
+	defer rows.Close()
+
+	type classItem struct {
+		ID           string   `json:"id"`
+		ClassLabel   string   `json:"classLabel"`
+		Role         string   `json:"role"`
+		Strength     int      `json:"strength"`
+		Attendance   string   `json:"attendance"`
+		PendingFlags []string `json:"pendingFlags"`
+	}
+
+	items := make([]classItem, 0)
+	for rows.Next() {
+		var item classItem
+		if err := rows.Scan(&item.ID, &item.ClassLabel, &item.Strength, &item.Role); err != nil {
+			http.Error(w, `{"error":"failed to scan classes"}`, http.StatusInternalServerError)
+			return
+		}
+		item.Attendance = "Attendance available"
+		item.PendingFlags = []string{"Parent follow-up pending"}
+		items = append(items, item)
+	}
+
+	write(w, items)
 }
 
 func (h Handler) StudentSupport(w http.ResponseWriter, r *http.Request) {

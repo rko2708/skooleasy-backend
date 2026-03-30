@@ -9,7 +9,7 @@ import (
 )
 
 func TestHealthz(t *testing.T) {
-	handler := New(config.Load())
+	handler := New(config.Load(), nil)
 	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	res := httptest.NewRecorder()
 
@@ -21,7 +21,7 @@ func TestHealthz(t *testing.T) {
 }
 
 func TestProtectedRouteRequiresAuth(t *testing.T) {
-	handler := New(config.Load())
+	handler := New(config.Load(), nil)
 	req := httptest.NewRequest(http.MethodGet, "/v1/me", nil)
 	res := httptest.NewRecorder()
 

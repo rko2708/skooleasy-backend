@@ -25,7 +25,7 @@ func New(cfg config.Config) (*App, error) {
 		return nil, err
 	}
 
-	handler := httpserver.New(cfg)
+	handler := httpserver.New(cfg, db)
 
 	return &App{
 		config: cfg,
